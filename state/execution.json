@@ -2,13 +2,14 @@
   "issueId": 4,
   "source": "azure-devops",
   "phase": "review",
-  "completed": ["research", "planning", "implementation", "testing", "review"],
-  "pending": [],
+  "completed": ["research", "planning", "implementation", "testing"],
+  "pending": ["review"],
   "artifacts": [
     "state/requirements.md",
     "state/plan.md",
     "mijn-declaratie/tests/bijlagen.test.js",
-    "mijn-declaratie/public/js/validatie.js"
+    "mijn-declaratie/public/js/validatie.js",
+    "mijn-declaratie/tests/browser.mjs"
   ],
-  "retryCount": 0
+  "retryCount": 3
 }
