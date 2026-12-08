@@ -1,0 +1,17 @@
+{
+  "name": "mijn-declaratie",
+  "version": "1.0.0",
+  "description": "Mijn Declaratie: vanilla starter-app voor de GH-600 agent-labs",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "playwright": "^1.65.2"
+  }
+}
