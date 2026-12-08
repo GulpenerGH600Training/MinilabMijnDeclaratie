@@ -43,6 +43,7 @@ function maakRij(d) {
   const li = document.createElement('li');
   li.className = 'declaratie';
   li.dataset.id = d.id;
+  if (d.bijlageversie) li.dataset.bijlageversie = d.bijlageversie;
 
   const info = document.createElement('div');
   info.className = 'declaratie__info';
@@ -70,7 +71,30 @@ function maakRij(d) {
     );
   }
 
-  li.append(info, bedrag, status, acties);
+  const bijlage = document.createElement('div');
+  bijlage.className = 'declaratie__bijlage';
+  if (d.bijlagenaam) {
+    const naam = document.createElement('span');
+    naam.textContent = d.bijlagenaam;
+    bijlage.append(naam, knop('Download bijlage', 'download', 'knop knop--klein knop--stil'));
+  }
+  if (d.status === STATUS.CONCEPT) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    const fout = document.createElement('p');
+    const veldId = `bijlage-${d.id}`;
+    label.htmlFor = veldId;
+    label.textContent = 'Bonnetje (PDF, JPG of PNG)';
+    input.id = veldId;
+    input.type = 'file';
+    input.accept = '.pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png';
+    input.setAttribute('aria-describedby', `${veldId}-fout`);
+    fout.id = `${veldId}-fout`;
+    fout.className = 'fout';
+    fout.setAttribute('aria-live', 'polite');
+    bijlage.append(label, input, fout, knop('Bijlage toevoegen', 'bijlage', 'knop knop--klein'));
+  }
+  li.append(info, bedrag, status, acties, bijlage);
   return li;
 }
 

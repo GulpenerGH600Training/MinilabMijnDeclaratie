@@ -99,6 +99,9 @@ input:focus-visible, select:focus-visible, .knop:focus-visible {
 .declaratie__bedrag { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
 .declaratie__acties { grid-column: 1 / -1; display: flex; gap: 0.5rem; }
 .declaratie__acties:empty { display: none; }
+.declaratie__bijlage { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.declaratie__bijlage label, .declaratie__bijlage input, .declaratie__bijlage .fout { flex-basis: 100%; }
+.declaratie__bijlage span { overflow-wrap: anywhere; }
 
 .status { font-size: 0.8rem; font-weight: 600; padding: 0.15rem 0.6rem; border-radius: 99px; white-space: nowrap; }
 .status--concept { background: #fff4e5; color: #8a4b00; }

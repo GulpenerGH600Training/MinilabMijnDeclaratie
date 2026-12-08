@@ -7,6 +7,7 @@
 
 import {
   CATEGORIEEN,
+  BIJLAGE_TYPEN,
   MAX_BEDRAG,
   MAX_BIJLAGE_MB,
   MAX_OMSCHRIJVING,
@@ -66,16 +67,10 @@ export function valideerBijlage(bijlage) {
     const extensie = typeof bijlage.name === 'string'
       ? bijlage.name.split('.').pop().toLowerCase()
       : '';
-    const mimeTypes = {
-      pdf: ['application/pdf'],
-      jpg: ['image/jpeg'],
-      jpeg: ['image/jpeg'],
-      png: ['image/png'],
-    };
-    const toegestaneMimeTypes = mimeTypes[extensie];
+    const toegestaan = BIJLAGE_TYPEN[extensie];
     const mimeType = typeof bijlage.type === 'string' ? bijlage.type.toLowerCase() : '';
 
-    if (!toegestaneMimeTypes || (mimeType && !toegestaneMimeTypes.includes(mimeType))) {
+    if (!toegestaan || (mimeType && mimeType !== toegestaan.mime)) {
       fouten.bijlage = 'Kies een PDF-, JPG- of PNG-bestand.';
     } else if (!Number.isFinite(bijlage.size) || bijlage.size < 0) {
       fouten.bijlage = 'Selecteer een geldig bestand.';
@@ -85,6 +80,19 @@ export function valideerBijlage(bijlage) {
   }
 
   return { geldig: Object.keys(fouten).length === 0, fouten };
+}
+
+/** Controleert alleen de handtekening; dit is geen volledige bestandsvalidatie. */
+export async function valideerBijlageInhoud(bijlage) {
+  const regel = BIJLAGE_TYPEN[bijlage?.name?.split('.').pop().toLowerCase()];
+  if (!regel) return { geldig: false, fouten: { bijlage: 'Kies een PDF-, JPG- of PNG-bestand.' } };
+  try {
+    const bytes = new Uint8Array(await bijlage.slice(0, regel.signatuur.length).arrayBuffer());
+    const geldig = regel.signatuur.every((byte, i) => bytes[i] === byte);
+    return { geldig, fouten: geldig ? {} : { bijlage: 'De inhoud van het bestand past niet bij PDF, JPG of PNG.' } };
+  } catch {
+    return { geldig: false, fouten: { bijlage: 'Het bestand kon niet worden gelezen.' } };
+  }
 }
 
 function valideerDatum(waarde, vandaag) {

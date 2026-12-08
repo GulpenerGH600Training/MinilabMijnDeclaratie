@@ -23,6 +23,15 @@ export const MAX_BIJLAGE_MB = 5;
 /** Sleutel waaronder declaraties in localStorage worden bewaard. */
 export const OPSLAG_SLEUTEL = 'mijn-declaratie.declaraties';
 
+export const DATABASE_NAAM = 'mijn-declaratie';
+
+export const BIJLAGE_TYPEN = Object.freeze({
+  pdf: { mime: 'application/pdf', signatuur: [37, 80, 68, 70, 45] },
+  jpg: { mime: 'image/jpeg', signatuur: [255, 216, 255] },
+  jpeg: { mime: 'image/jpeg', signatuur: [255, 216, 255] },
+  png: { mime: 'image/png', signatuur: [137, 80, 78, 71, 13, 10, 26, 10] },
+});
+
 export const STATUS = Object.freeze({
   CONCEPT: 'Concept',
   INGEDIEND: 'Ingediend',
