@@ -48,7 +48,10 @@ function veldfout(input, tekst) {
   if (tekst) input.focus();
 }
 async function uitvoer(actie) {
-  if (bezig) return;
+  if (bezig) {
+    toonMelding('Actie niet uitgevoerd: er loopt nog een andere actie. Wacht tot deze klaar is en probeer opnieuw.', true);
+    return;
+  }
   bezig = true;
   try { await actie(); } finally { bezig = false; }
 }

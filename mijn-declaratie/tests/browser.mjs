@@ -63,6 +63,111 @@ const groot = payload('groot.pdf', 'application/pdf', 6291456, maakPdf());
 const vermomd = payload('vermomd.pdf', 'application/pdf', 32, [77, 90]);
 const rij = (page, titel) => page.locator('li.declaratie').filter({ hasText: titel });
 
+for (const leesfout of [false, true]) {
+  test(`onafhankelijke acties krijgen feedback tijdens upload en werken daarna (${leesfout ? 'leesfout' : 'succes'})`, async () => {
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (fout) => pageErrors.push(fout.message));
+    try {
+      await page.goto(base);
+      await voeg(page, 'Upload loopt');
+      await voeg(page, 'Andere rij');
+      await voeg(page, 'Te verwijderen');
+      await upload(page, 'Andere rij', jpg);
+      await rij(page, 'Andere rij').getByText('bon.jpg').waitFor();
+      await page.evaluate((moetFalen) => {
+        const origineel = Blob.prototype.arrayBuffer;
+        let eerst = true;
+        Blob.prototype.arrayBuffer = async function (...args) {
+          if (eerst) {
+            eerst = false;
+            window.lezenGestart = true;
+            await new Promise((resolve) => { window.hervatLezen = resolve; });
+            if (moetFalen) throw new Error('Bewuste leesfout');
+          }
+          return origineel.apply(this, args);
+        };
+      }, leesfout);
+      await upload(page, 'Upload loopt', pdf);
+      await page.waitForFunction(() => window.lezenGestart);
+      const datum = new Date().toISOString().slice(0, 10);
+      await page.locator('#omschrijving').fill('Tweede declaratie');
+      await page.locator('#bedrag').fill('18.50');
+      await page.locator('#datum').fill(datum);
+      await page.locator('#categorie').selectOption('Overig');
+      const formulierInvoer = () => page.locator('#declaratie-formulier').evaluate(
+        (el) => Object.fromEntries(new FormData(el)));
+      const verwacht = await formulierInvoer();
+      const snapshot = () => page.evaluate(async () => {
+        const { maakDeclaratieOpslag } = await import('/js/declaraties.js');
+        return maakDeclaratieOpslag(localStorage).alle();
+      });
+      const voor = await snapshot();
+      let downloads = 0;
+      page.on('download', () => { downloads++; });
+      const geblokkeerd = async (knop) => {
+        // Wis eerdere feedback: iedere afzonderlijke klik moet zelf feedback geven.
+        await page.locator('#melding').evaluate((el) => { el.hidden = true; el.textContent = ''; });
+        assert.equal(await knop.isEnabled(), true);
+        await knop.click();
+        await page.locator('#melding').getByText(/actie niet uitgevoerd.*wacht.*probeer opnieuw/i)
+          .waitFor({ timeout: 2000 });
+        assert.equal(await page.locator('#melding').isVisible(), true);
+        assert.doesNotMatch(await page.locator('#melding').textContent(), /opgeslagen|ingediend|verwijderd/i);
+        assert.deepEqual(await formulierInvoer(), verwacht);
+        assert.deepEqual(await snapshot(), voor);
+        assert.equal(await rij(page, 'Tweede declaratie').count(), 0);
+        assert.equal(await rij(page, 'Upload loopt').getByText('bon.pdf').count(), 0);
+        assert.equal(downloads, 0);
+      };
+      await geblokkeerd(page.getByRole('button', { name: 'Opslaan als concept' }));
+      await page.evaluate(async () => {
+        const { toonDeclaraties } = await import('/js/ui.js');
+        const { maakDeclaratieOpslag } = await import('/js/declaraties.js');
+        toonDeclaraties(document.querySelector('#declaratie-lijst'), document.querySelector('#totaal'),
+          await maakDeclaratieOpslag(localStorage).alle());
+      });
+      for (const [titel, naam] of [
+        ['Andere rij', 'Indienen'], ['Te verwijderen', 'Verwijderen'],
+        ['Andere rij', 'Download bijlage'], ['Upload loopt', 'Bijlage toevoegen'],
+      ]) await geblokkeerd(rij(page, titel).getByRole('button', { name: naam }));
+      assert.equal(await rij(page, 'Upload loopt').locator('input[type=file]').isDisabled(), true);
+      await page.evaluate(() => window.hervatLezen());
+      if (leesfout) {
+        await rij(page, 'Upload loopt').locator('.fout').getByText(/gelezen/i).waitFor();
+        assert.equal(await rij(page, 'Upload loopt').locator('input[type=file]')
+          .evaluate((el) => el.files[0].name), 'bon.pdf');
+      } else {
+        await rij(page, 'Upload loopt').getByText('bon.pdf').waitFor();
+      }
+      assert.deepEqual(await formulierInvoer(), verwacht);
+      assert.equal(await rij(page, 'Tweede declaratie').count(), 0);
+      assert.equal(await rij(page, 'Upload loopt').locator('input[type=file]').isEnabled(), true);
+      await page.getByRole('button', { name: 'Opslaan als concept' }).click();
+      await rij(page, 'Tweede declaratie').waitFor();
+      assert.equal(await page.locator('#omschrijving').inputValue(), '');
+      if (leesfout) {
+        await upload(page, 'Upload loopt', null);
+        await rij(page, 'Upload loopt').getByText('bon.pdf').waitFor();
+      }
+      await download(page, 'Upload loopt', pdf);
+      await download(page, 'Andere rij', jpg);
+      await rij(page, 'Andere rij').getByRole('button', { name: 'Indienen' }).click();
+      await rij(page, 'Andere rij').getByText('Ingediend').waitFor();
+      await rij(page, 'Te verwijderen').getByRole('button', { name: 'Verwijderen' }).click();
+      await rij(page, 'Te verwijderen').waitFor({ state: 'detached' });
+      await page.reload();
+      await rij(page, 'Tweede declaratie').waitFor();
+      assert.equal(await rij(page, 'Tweede declaratie').count(), 1);
+      assert.equal(await rij(page, 'Te verwijderen').count(), 0);
+      await rij(page, 'Andere rij').getByText('Ingediend').waitFor();
+      await download(page, 'Upload loopt', pdf);
+      assert.deepEqual(pageErrors, []);
+    } finally { await context.close(); }
+  });
+}
+
 test('bestandsselectie blijft geblokkeerd tijdens lezen en hertekenen en is daarna weer bruikbaar', async () => {
   const context = await browser.newContext({ acceptDownloads: true });
   const page = await context.newPage();
