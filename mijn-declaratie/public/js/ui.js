@@ -31,7 +31,19 @@ export function wisFormulier(formulier) {
 
 /** Tekent de lijst met declaraties en het totaal. */
 export function toonDeclaraties(lijstElement, totaalElement, declaraties) {
-  lijstElement.replaceChildren(...declaraties.map(maakRij));
+  const oudeRijen = new Map([...lijstElement.children].map((rij) => [rij.dataset.id, rij]));
+  const rijen = declaraties.map((declaratie) => {
+    const rij = maakRij(declaratie);
+    const oude = oudeRijen.get(declaratie.id);
+    const input = oude?.querySelector('input[type=file]');
+    const nieuwInput = rij.querySelector('input[type=file]');
+    if (input && nieuwInput) {
+      nieuwInput.replaceWith(input);
+      rij.querySelector('.fout').textContent = oude.querySelector('.fout').textContent;
+    }
+    return rij;
+  });
+  lijstElement.replaceChildren(...rijen);
   lijstElement.closest('section').classList.toggle('is-leeg', declaraties.length === 0);
 
   const open = declaraties.filter((d) => d.status === STATUS.CONCEPT);

@@ -20,20 +20,60 @@ before(async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  const images = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 2;
+    canvas.getContext('2d').fillRect(0, 0, 2, 2);
+    return ['image/png', 'image/jpeg'].map((type) => canvas.toDataURL(type).split(',')[1]);
+  });
+  const pngBytes = Buffer.from(images[0], 'base64');
+  pngLengte = pngBytes.length;
+  png = payload('bon.png', 'image/png', 5242880, pngBytes);
+  const jpeg = Buffer.from(images[1], 'base64');
+  jpg = payload('bon.jpg', 'image/jpeg', jpeg.length, jpeg);
+  await page.close();
 });
 after(async () => { if (browser) await browser.close(); if (server) await new Promise((r) => server.close(r)); });
 
-const payload = (name, mimeType, size, signature) => {
-  const buffer = Buffer.alloc(size);
-  Buffer.from(signature).copy(buffer);
+const payload = (name, mimeType, size, content) => {
+  const buffer = Buffer.alloc(size, mimeType === 'application/pdf' ? 32 : 0);
+  Buffer.from(content).copy(buffer);
   return { name, mimeType, buffer };
 };
-const pdf = payload('bon.pdf', 'application/pdf', 2097152, [37, 80, 68, 70, 45]);
-const png = payload('bon.png', 'image/png', 5242880, [137, 80, 78, 71, 13, 10, 26, 10]);
-const jpg = payload('bon.jpg', 'image/jpeg', 30, [255, 216, 255]);
+function maakPdf() {
+  const delen = ['%PDF-1.4\n'];
+  const offsets = [0];
+  for (const object of [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>',
+  ]) {
+    offsets.push(Buffer.byteLength(delen.join('')));
+    delen.push(`${offsets.length - 1} 0 obj\n${object}\nendobj\n`);
+  }
+  const xref = Buffer.byteLength(delen.join(''));
+  delen.push(`xref\n0 4\n0000000000 65535 f \n${offsets.slice(1).map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return Buffer.from(delen.join(''));
+}
+const pdf = payload('bon.pdf', 'application/pdf', 2097152, maakPdf());
+let png, jpg, pngLengte;
 const exe = payload('bon.exe', 'application/x-msdownload', 1048576, [77, 90]);
-const groot = payload('groot.pdf', 'application/pdf', 6291456, [37, 80, 68, 70, 45]);
+const groot = payload('groot.pdf', 'application/pdf', 6291456, maakPdf());
+const vermomd = payload('vermomd.pdf', 'application/pdf', 32, [77, 90]);
 const rij = (page, titel) => page.locator('li.declaratie').filter({ hasText: titel });
+
+test('representatieve afbeeldingen worden door Chromium gedecodeerd', async () => {
+  const page = await browser.newPage();
+  for (const bestand of [png, jpg]) {
+    const afmetingen = await page.evaluate(async ({ bytes, type }) => {
+      const afbeelding = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type }));
+      return [afbeelding.width, afbeelding.height];
+    }, { bytes: [...bestand.buffer.subarray(0, bestand === png ? pngLengte : bestand.buffer.length)], type: bestand.mimeType });
+    assert.deepEqual(afmetingen, [2, 2]);
+  }
+  await page.close();
+});
 
 async function voeg(page, naam) {
   await page.locator('#omschrijving').fill(naam);
@@ -63,6 +103,7 @@ test('AC-1 t/m AC-6: toevoegen, herladen, weigeren en status behouden', async ()
   await page.goto(base);
   await voeg(page, 'Declaratie A');
   await voeg(page, 'Declaratie B');
+  await voeg(page, 'Declaratie C');
   await upload(page, 'Declaratie A', pdf);
   await rij(page, 'Declaratie A').getByText('bon.pdf').waitFor();
   assert.equal(await rij(page, 'Declaratie B').getByText('bon.pdf').count(), 0);
@@ -72,11 +113,23 @@ test('AC-1 t/m AC-6: toevoegen, herladen, weigeren en status behouden', async ()
   await rij(page, 'Declaratie B').getByText('bon.png').waitFor();
   await page.reload();
   await download(page, 'Declaratie B', png);
-  for (const [file, patroon] of [[exe, /PDF|JPG|PNG/], [groot, /5 MiB/], [null, /Selecteer/]]) {
+  for (const [file, patroon] of [[exe, /PDF|JPG|PNG/], [vermomd, /bestand|inhoud/i], [groot, /5 MiB/], [null, /Selecteer/]]) {
     await upload(page, 'Declaratie A', file);
     await rij(page, 'Declaratie A').locator('.fout').getByText(patroon).waitFor();
     assert.equal(await rij(page, 'Declaratie A').getByText('bon.pdf').count(), 1);
+    assert.ok(await page.locator('#melding').isHidden() || !/bijlage opgeslagen/i.test(await page.locator('#melding').textContent()));
+    await download(page, 'Declaratie A', pdf);
     await rij(page, 'Declaratie A').locator('input[type=file]').setInputFiles([]);
+    await upload(page, 'Declaratie C', file);
+    await rij(page, 'Declaratie C').locator('.fout').getByText(patroon).waitFor();
+    assert.ok(await page.locator('#melding').isHidden() || !/bijlage opgeslagen/i.test(await page.locator('#melding').textContent()));
+    assert.equal(await rij(page, 'Declaratie C').getByRole('button', { name: /download/i }).count(), 0);
+    const geenBijlage = await page.evaluate(async (id) => {
+      const { maakDeclaratieOpslag } = await import('/js/declaraties.js');
+      return (await maakDeclaratieOpslag(localStorage).bijlage(id)) === undefined;
+    }, await rij(page, 'Declaratie C').getAttribute('data-id'));
+    assert.equal(geenBijlage, true);
+    await rij(page, 'Declaratie C').locator('input[type=file]').setInputFiles([]);
   }
   page.once('dialog', (dialog) => dialog.accept());
   await upload(page, 'Declaratie A', jpg);
@@ -87,6 +140,8 @@ test('AC-1 t/m AC-6: toevoegen, herladen, weigeren en status behouden', async ()
   await download(page, 'Declaratie A', jpg);
   await rij(page, 'Declaratie B').getByRole('button', { name: 'Verwijderen' }).click();
   await rij(page, 'Declaratie B').waitFor({ state: 'detached' });
+  await rij(page, 'Declaratie C').getByRole('button', { name: 'Verwijderen' }).click();
+  await rij(page, 'Declaratie C').waitFor({ state: 'detached' });
   const remaining = await page.evaluate(async () => {
     const { maakDeclaratieOpslag } = await import('/js/declaraties.js');
     const opslag = maakDeclaratieOpslag(localStorage);
@@ -108,6 +163,151 @@ test('AC-1 t/m AC-6: toevoegen, herladen, weigeren en status behouden', async ()
   assert.equal(orphanCount, 1);
   await context.close();
 });
+
+  test('nieuwe declaratie bewaart opgeschoonde omschrijving en numeriek bedrag', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(base);
+    const d = await page.evaluate(async () => {
+      const { maakDeclaratieOpslag } = await import('/js/declaraties.js');
+      const opslag = maakDeclaratieOpslag(localStorage);
+      const gemaakt = await opslag.voegToe({ omschrijving: ' Lunch training ', bedrag: '18.50', datum: '2026-01-01', categorie: 'Maaltijd' });
+      return { gemaakt, records: await opslag.alle() };
+    });
+    assert.equal(d.gemaakt.omschrijving, 'Lunch training');
+    assert.equal(d.gemaakt.bedrag, 18.5);
+    assert.equal(d.gemaakt.status, 'Concept');
+    assert.equal(d.records.length, 1);
+    assert.equal(d.records[0].omschrijving, 'Lunch training');
+    assert.equal(d.records[0].bedrag, 18.5);
+    await context.close();
+  });
+
+  for (const actie of ['Indienen', 'Verwijderen']) {
+    test(`verouderd tabblad meldt geen succes bij ${actie.toLowerCase()}`, async () => {
+      const context = await browser.newContext();
+      const first = await context.newPage();
+      await first.goto(base);
+      await voeg(first, 'Verouderd');
+      const second = await context.newPage();
+      await second.goto(base);
+      await rij(second, 'Verouderd').waitFor();
+      await rij(first, 'Verouderd').getByRole('button', { name: 'Indienen' }).click();
+      await rij(first, 'Verouderd').getByText('Ingediend').waitFor();
+      await rij(second, 'Verouderd').getByRole('button', { name: actie }).click();
+      await second.locator('#melding').getByText(/niet|gewijzigd|ingediend/i).waitFor();
+      assert.doesNotMatch(await second.locator('#melding').textContent(), /^(Declaratie ingediend|Concept verwijderd)\./);
+      await second.reload();
+      await rij(second, 'Verouderd').getByText('Ingediend').waitFor();
+      await context.close();
+    });
+  }
+
+  test('transactieresultaat onderscheidt succesvolle en niet-uitgevoerde acties', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(base);
+    const resultaten = await page.evaluate(async () => {
+      const { maakDeclaratieOpslag } = await import('/js/declaraties.js');
+      const s = maakDeclaratieOpslag(localStorage);
+      const invoer = { omschrijving: 'Test', bedrag: 1, datum: '2026-01-01', categorie: 'Overig' };
+      const a = await s.voegToe(invoer);
+      const b = await s.voegToe(invoer);
+      return [await s.dienIn(a.id), await s.dienIn(a.id), await s.verwijder(a.id),
+        await s.verwijder(b.id), await s.verwijder(b.id), await s.dienIn('ontbreekt')];
+    });
+    assert.deepEqual(resultaten, [true, false, false, true, false, false]);
+    await context.close();
+  });
+
+  test('mislukte lijstrefresh na commit meldt opgeslagen en voorkomt dubbele invoer', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(base);
+    await page.locator('#omschrijving').fill('Vernieuwfout');
+    await page.locator('#bedrag').fill('12');
+    await page.locator('#datum').fill(new Date().toISOString().slice(0, 10));
+    await page.locator('#categorie').selectOption('Maaltijd');
+    await page.evaluate(() => {
+      const originele = IDBObjectStore.prototype.getAll;
+      let eenmaal = true;
+      IDBObjectStore.prototype.getAll = function (...args) {
+        if (eenmaal && this.name === 'declaraties') { eenmaal = false; throw new Error('refresh mislukt'); }
+        return originele.apply(this, args);
+      };
+    });
+    await page.getByRole('button', { name: 'Opslaan als concept' }).click();
+    await page.locator('#melding').getByText(/opgeslagen.*(lijst|vernieuw)/i).waitFor();
+    assert.equal(await page.locator('#omschrijving').inputValue(), '');
+    const opgeslagen = await page.evaluate(async () => {
+      const { maakDeclaratieOpslag } = await import('/js/declaraties.js');
+      return (await maakDeclaratieOpslag(localStorage).alle()).filter((d) => d.omschrijving === 'Vernieuwfout').length;
+    });
+    assert.equal(opgeslagen, 1);
+    await page.reload();
+    await rij(page, 'Vernieuwfout').waitFor();
+    await context.close();
+  });
+
+  test('selectie blijft behouden bij render door andere rij en nieuwe declaratie', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(base);
+    await voeg(page, 'Selectie A');
+    await voeg(page, 'Selectie B');
+    await rij(page, 'Selectie A').locator('input[type=file]').setInputFiles(pdf);
+    await upload(page, 'Selectie B', jpg);
+    await rij(page, 'Selectie B').getByText('bon.jpg').waitFor();
+    assert.equal(await rij(page, 'Selectie A').locator('input[type=file]').evaluate((el) => el.files[0]?.name), 'bon.pdf');
+    await voeg(page, 'Selectie C');
+    assert.equal(await rij(page, 'Selectie A').locator('input[type=file]').evaluate((el) => el.files[0]?.name), 'bon.pdf');
+    await upload(page, 'Selectie A', null);
+    await rij(page, 'Selectie A').getByText('bon.pdf').waitFor();
+    assert.equal(await rij(page, 'Selectie A').locator('input[type=file]').evaluate((el) => el.files.length), 0);
+    await download(page, 'Selectie A', pdf);
+    await context.close();
+  });
+test('nieuwe bijlagepoging met selectiefout wist eerdere succesmelding', async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(base);
+  await voeg(page, 'Melding A');
+  await voeg(page, 'Melding B');
+  await upload(page, 'Melding A', jpg);
+  await page.locator('#melding').getByText('Bijlage opgeslagen.').waitFor();
+  await upload(page, 'Melding B', null);
+  await rij(page, 'Melding B').locator('.fout').getByText(/selecteer/i).waitFor();
+  assert.ok(await page.locator('#melding').isHidden() || !/bijlage opgeslagen/i.test(await page.locator('#melding').textContent()));
+  await download(page, 'Melding A', jpg);
+  assert.equal(await rij(page, 'Melding B').getByRole('button', { name: /download/i }).count(), 0);
+  await context.close();
+});
+
+for (const actie of ['bijlage', 'dien-in', 'verwijder']) {
+  test(`mislukte lijstrefresh na ${actie} maakt onderscheid met commit`, async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(base);
+    await voeg(page, 'Refresh actie');
+    if (actie === 'bijlage') await rij(page, 'Refresh actie').locator('input[type=file]').setInputFiles(jpg);
+    await page.evaluate(() => {
+      const originele = IDBObjectStore.prototype.getAll;
+      let eenmaal = true;
+      IDBObjectStore.prototype.getAll = function (...args) {
+        if (eenmaal && this.name === 'declaraties') { eenmaal = false; throw new Error('refresh mislukt'); }
+        return originele.apply(this, args);
+      };
+    });
+    await rij(page, 'Refresh actie').locator(`button[data-actie="${actie}"]`).click();
+    await page.locator('#melding').getByText(/(opgeslagen|ingediend|verwijderd).*(lijst|vernieuw)/i).waitFor();
+    if (actie === 'bijlage') assert.equal(await rij(page, 'Refresh actie').locator('input[type=file]').evaluate((el) => el.files.length), 0);
+    await page.reload();
+    if (actie === 'bijlage') await download(page, 'Refresh actie', jpg);
+    if (actie === 'dien-in') await rij(page, 'Refresh actie').getByText('Ingediend').waitFor();
+    if (actie === 'verwijder') assert.equal(await rij(page, 'Refresh actie').count(), 0);
+    await context.close();
+  });
+}
 
 test('migratie bewaart records, is herhaalbaar en weigert corrupte bron', async () => {
   const context = await browser.newContext();

@@ -29,6 +29,19 @@ function toonMelding(tekst, blijvend = false) {
   clearTimeout(toonMelding.timer);
   if (!blijvend) toonMelding.timer = setTimeout(() => { melding.hidden = true; }, 3000);
 }
+function wisMelding() {
+  clearTimeout(toonMelding.timer);
+  melding.hidden = true;
+  melding.textContent = '';
+}
+async function vernieuwNaCommit(succes) {
+  try {
+    await vernieuw();
+    toonMelding(succes);
+  } catch {
+    toonMelding(`${succes} De lijst kon niet worden vernieuwd. Herlaad de pagina; voer de gegevens niet opnieuw in.`, true);
+  }
+}
 function veldfout(rij, tekst) {
   const input = rij.querySelector('input[type=file]');
   rij.querySelector('.fout').textContent = tekst;
@@ -51,8 +64,7 @@ formulier.addEventListener('submit', (event) => {
     try {
       await opslag.voegToe(invoer);
       wisFormulier(formulier);
-      await vernieuw();
-      toonMelding('Declaratie opgeslagen als concept.');
+      await vernieuwNaCommit('Declaratie opgeslagen als concept.');
     } catch (fout) { toonMelding(`Opslagfout: ${fout.message}`, true); }
   });
 });
@@ -66,7 +78,9 @@ lijst.addEventListener('click', (event) => {
     const actie = knop.dataset.actie;
     try {
       if (actie === 'bijlage') {
-        const bestand = rij.querySelector('input[type=file]').files[0];
+        wisMelding();
+        const input = rij.querySelector('input[type=file]');
+        const bestand = input.files[0];
         const meta = valideerBijlage(bestand);
         const resultaat = meta.geldig ? await valideerBijlageInhoud(bestand) : meta;
         veldfout(rij, resultaat.fouten.bijlage || '');
@@ -74,8 +88,8 @@ lijst.addEventListener('click', (event) => {
         if (rij.querySelector('[data-actie=download]') && !window.confirm('Bestaande bijlage vervangen?')) return;
         try { await opslag.voegBijlageToe(id, bestand, rij.dataset.bijlageversie || null); }
         catch (fout) { veldfout(rij, `Opslagfout: ${fout.message}`); return; }
-        await vernieuw();
-        toonMelding('Bijlage opgeslagen.');
+        input.value = '';
+        await vernieuwNaCommit('Bijlage opgeslagen.');
       } else if (actie === 'download') {
         const bijlage = await opslag.bijlage(id);
         if (!bijlage) throw new Error('Bijlage niet gevonden.');
@@ -86,10 +100,13 @@ lijst.addEventListener('click', (event) => {
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       } else {
-        if (actie === 'dien-in') await opslag.dienIn(id);
-        if (actie === 'verwijder') await opslag.verwijder(id);
-        await vernieuw();
-        toonMelding(actie === 'dien-in' ? 'Declaratie ingediend.' : 'Concept verwijderd.');
+        const uitgevoerd = actie === 'dien-in' ? await opslag.dienIn(id) : await opslag.verwijder(id);
+        if (!uitgevoerd) {
+          try { await vernieuw(); } catch {}
+          toonMelding('Actie niet uitgevoerd: de declaratie bestaat niet meer of is geen concept. Herlaad de pagina.', true);
+          return;
+        }
+        await vernieuwNaCommit(actie === 'dien-in' ? 'Declaratie ingediend.' : 'Concept verwijderd.');
       }
     } catch (fout) { toonMelding(`Opslagfout: ${fout.message}`, true); }
   });

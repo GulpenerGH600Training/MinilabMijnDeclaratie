@@ -101,21 +101,27 @@ export function maakDeclaratieOpslag(local, indexedDB = globalThis.indexedDB) {
       return voer(['declaraties'], 'readwrite', (tx, zet) => { tx.objectStore('declaraties').add(d); zet(d); });
     },
     async dienIn(id) {
-      return voer(['declaraties'], 'readwrite', (tx) => {
-        const store = tx.objectStore('declaraties');
-        const q = store.get(id);
-        q.onsuccess = () => { if (q.result?.status === STATUS.CONCEPT) store.put({ ...q.result, status: STATUS.INGEDIEND }); };
-      });
-    },
-    async verwijder(id) {
-      return voer(['declaraties', 'bijlagen'], 'readwrite', (tx) => {
+      return voer(['declaraties'], 'readwrite', (tx, zet) => {
         const store = tx.objectStore('declaraties');
         const q = store.get(id);
         q.onsuccess = () => {
-          if (q.result?.status === STATUS.CONCEPT) {
+          const concept = q.result?.status === STATUS.CONCEPT;
+          if (concept) store.put({ ...q.result, status: STATUS.INGEDIEND });
+          zet(concept);
+        };
+      });
+    },
+    async verwijder(id) {
+      return voer(['declaraties', 'bijlagen'], 'readwrite', (tx, zet) => {
+        const store = tx.objectStore('declaraties');
+        const q = store.get(id);
+        q.onsuccess = () => {
+          const concept = q.result?.status === STATUS.CONCEPT;
+          if (concept) {
             store.delete(id);
             tx.objectStore('bijlagen').delete(id);
           }
+          zet(concept);
         };
       });
     },
