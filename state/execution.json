@@ -2,8 +2,8 @@
   "issueId": 4,
   "source": "azure-devops",
   "phase": "review",
-  "completed": ["research", "planning", "implementation", "testing"],
-  "pending": ["review"],
+  "completed": ["research", "planning", "implementation", "testing", "review"],
+  "pending": [],
   "artifacts": [
     "state/requirements.md",
     "state/plan.md",
