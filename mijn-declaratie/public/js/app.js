@@ -42,9 +42,8 @@ async function vernieuwNaCommit(succes) {
     toonMelding(`${succes} De lijst kon niet worden vernieuwd. Herlaad de pagina; voer de gegevens niet opnieuw in.`, true);
   }
 }
-function veldfout(rij, tekst) {
-  const input = rij.querySelector('input[type=file]');
-  rij.querySelector('.fout').textContent = tekst;
+function veldfout(input, tekst) {
+  input.closest('[data-id]').querySelector('.fout').textContent = tekst;
   input.setAttribute('aria-invalid', tekst ? 'true' : 'false');
   if (tekst) input.focus();
 }
@@ -61,11 +60,14 @@ formulier.addEventListener('submit', (event) => {
     const { geldig, fouten } = valideerDeclaratie(invoer);
     toonFouten(formulier, fouten);
     if (!geldig) return;
+    const velden = [...formulier.elements].map((veld) => [veld, veld.disabled]);
+    for (const [veld] of velden) veld.disabled = true;
     try {
       await opslag.voegToe(invoer);
       wisFormulier(formulier);
       await vernieuwNaCommit('Declaratie opgeslagen als concept.');
     } catch (fout) { toonMelding(`Opslagfout: ${fout.message}`, true); }
+    finally { for (const [veld, disabled] of velden) veld.disabled = disabled; }
   });
 });
 
@@ -81,15 +83,22 @@ lijst.addEventListener('click', (event) => {
         wisMelding();
         const input = rij.querySelector('input[type=file]');
         const bestand = input.files[0];
-        const meta = valideerBijlage(bestand);
-        const resultaat = meta.geldig ? await valideerBijlageInhoud(bestand) : meta;
-        veldfout(rij, resultaat.fouten.bijlage || '');
-        if (!resultaat.geldig) return;
-        if (rij.querySelector('[data-actie=download]') && !window.confirm('Bestaande bijlage vervangen?')) return;
-        try { await opslag.voegBijlageToe(id, bestand, rij.dataset.bijlageversie || null); }
-        catch (fout) { veldfout(rij, `Opslagfout: ${fout.message}`); return; }
-        input.value = '';
-        await vernieuwNaCommit('Bijlage opgeslagen.');
+        const eerderUitgeschakeld = input.disabled;
+        input.disabled = true;
+        try {
+          const meta = valideerBijlage(bestand);
+          const resultaat = meta.geldig ? await valideerBijlageInhoud(bestand) : meta;
+          veldfout(input, resultaat.fouten.bijlage || '');
+          if (!resultaat.geldig) return;
+          if (rij.querySelector('[data-actie=download]') && !window.confirm('Bestaande bijlage vervangen?')) return;
+          try { await opslag.voegBijlageToe(id, bestand, rij.dataset.bijlageversie || null); }
+          catch (fout) { veldfout(input, `Opslagfout: ${fout.message}`); return; }
+          input.value = '';
+          await vernieuwNaCommit('Bijlage opgeslagen.');
+        } finally {
+          input.disabled = eerderUitgeschakeld;
+          if (input.getAttribute('aria-invalid') === 'true') input.focus();
+        }
       } else if (actie === 'download') {
         const bijlage = await opslag.bijlage(id);
         if (!bijlage) throw new Error('Bijlage niet gevonden.');

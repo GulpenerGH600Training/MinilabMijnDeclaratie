@@ -63,6 +63,144 @@ const groot = payload('groot.pdf', 'application/pdf', 6291456, maakPdf());
 const vermomd = payload('vermomd.pdf', 'application/pdf', 32, [77, 90]);
 const rij = (page, titel) => page.locator('li.declaratie').filter({ hasText: titel });
 
+test('bestandsselectie blijft geblokkeerd tijdens lezen en hertekenen en is daarna weer bruikbaar', async () => {
+  const context = await browser.newContext({ acceptDownloads: true });
+  const page = await context.newPage();
+  try {
+    await page.goto(base);
+    await voeg(page, 'Leesrace');
+    const first = { ...pdf, name: 'first.pdf' };
+    const second = { ...pdf, name: 'second.pdf' };
+    await rij(page, 'Leesrace').locator('input[type=file]').setInputFiles(first);
+    await page.evaluate(() => {
+      const origineel = Blob.prototype.arrayBuffer;
+      let eerst = true;
+      window.lezenGestart = false;
+      Blob.prototype.arrayBuffer = async function (...args) {
+        if (eerst) {
+          eerst = false;
+          window.lezenGestart = true;
+          await new Promise((resolve) => { window.hervatLezen = resolve; });
+        }
+        return origineel.apply(this, args);
+      };
+    });
+    await rij(page, 'Leesrace').getByRole('button', { name: 'Bijlage toevoegen' }).click();
+    await page.waitForFunction(() => window.lezenGestart);
+    assert.equal(await rij(page, 'Leesrace').locator('input[type=file]').isDisabled(), true);
+    await page.evaluate(async () => {
+      const { toonDeclaraties } = await import('/js/ui.js');
+      const { maakDeclaratieOpslag } = await import('/js/declaraties.js');
+      toonDeclaraties(document.querySelector('#declaratie-lijst'), document.querySelector('#totaal'),
+        await maakDeclaratieOpslag(localStorage).alle());
+    });
+    assert.equal(await rij(page, 'Leesrace').locator('input[type=file]').isDisabled(), true);
+    await page.evaluate(() => window.hervatLezen());
+    await rij(page, 'Leesrace').getByText('first.pdf').waitFor();
+    assert.equal(await rij(page, 'Leesrace').locator('input[type=file]').isEnabled(), true);
+    await download(page, 'Leesrace', first);
+    await rij(page, 'Leesrace').locator('input[type=file]').setInputFiles(second);
+    assert.equal(await rij(page, 'Leesrace').locator('input[type=file]').evaluate((el) => el.files[0].name), 'second.pdf');
+  } finally { await context.close(); }
+});
+
+test('leesfout ontgrendelt bestandsselectie en bewaart de selectie voor een nieuwe poging', async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    await page.goto(base);
+    await voeg(page, 'Leesfout');
+    await page.evaluate(() => {
+      const origineel = Blob.prototype.arrayBuffer;
+      let eerst = true;
+      Blob.prototype.arrayBuffer = function (...args) {
+        if (eerst) { eerst = false; return Promise.reject(new Error('leesfout')); }
+        return origineel.apply(this, args);
+      };
+    });
+    await upload(page, 'Leesfout', pdf);
+    await rij(page, 'Leesfout').locator('.fout').getByText(/gelezen/i).waitFor();
+    const input = rij(page, 'Leesfout').locator('input[type=file]');
+    assert.equal(await input.isEnabled(), true);
+    assert.equal(await input.evaluate((el) => el.files[0].name), 'bon.pdf');
+    await upload(page, 'Leesfout', null);
+    await rij(page, 'Leesfout').getByText('bon.pdf').waitFor();
+  } finally { await context.close(); }
+});
+
+test('formulier is tijdens een geblokkeerde IndexedDB-commit niet bewerkbaar en daarna weer bruikbaar', async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    await page.goto(base);
+    await page.locator('#omschrijving').fill('Eerste');
+    await page.locator('#bedrag').fill('12');
+    await page.locator('#datum').fill(new Date().toISOString().slice(0, 10));
+    await page.locator('#categorie').selectOption('Maaltijd');
+    await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('mijn-declaratie');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const tx = db.transaction('declaraties', 'readwrite');
+      const store = tx.objectStore('declaraties');
+      window.laatCommitDoor = false;
+      await new Promise((resolve) => {
+        const herhaal = () => {
+          const request = store.get('__blokkade__');
+          request.onsuccess = () => {
+            resolve();
+            if (!window.laatCommitDoor) herhaal();
+          };
+        };
+        herhaal();
+      });
+      tx.oncomplete = () => db.close();
+    });
+    await page.getByRole('button', { name: 'Opslaan als concept' }).click();
+    assert.deepEqual(await page.locator('#declaratie-formulier input, #declaratie-formulier select, #declaratie-formulier button')
+      .evaluateAll((els) => els.map((el) => el.disabled)), [true, true, true, true, true, true]);
+    assert.equal(await page.locator('#omschrijving').inputValue(), 'Eerste');
+    assert.equal(await rij(page, 'Eerste').count(), 0);
+    await page.evaluate(() => { window.laatCommitDoor = true; });
+    await rij(page, 'Eerste').waitFor();
+    assert.equal(await page.locator('#omschrijving').isEnabled(), true);
+    await page.locator('#omschrijving').fill('Tweede');
+    assert.equal(await page.locator('#omschrijving').inputValue(), 'Tweede');
+  } finally { await context.close(); }
+});
+
+test('opslagfout ontgrendelt formulier en behoudt alle invoer voor een nieuwe poging', async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    await page.goto(base);
+    await page.locator('#omschrijving').fill('Herprobeer');
+    await page.locator('#bedrag').fill('12');
+    await page.locator('#datum').fill(new Date().toISOString().slice(0, 10));
+    await page.locator('#categorie').selectOption('Maaltijd');
+    await page.evaluate(() => {
+      const origineel = IDBObjectStore.prototype.add;
+      let eerst = true;
+      IDBObjectStore.prototype.add = function (...args) {
+        const request = origineel.apply(this, args);
+        if (eerst && this.name === 'declaraties') { eerst = false; this.transaction.abort(); }
+        return request;
+      };
+    });
+    await page.getByRole('button', { name: 'Opslaan als concept' }).click();
+    await page.locator('#melding').getByText(/opslagfout/i).waitFor();
+    assert.equal(await page.locator('#omschrijving').isEnabled(), true);
+    assert.equal(await page.locator('#omschrijving').inputValue(), 'Herprobeer');
+    assert.equal(await page.locator('#bedrag').inputValue(), '12');
+    assert.equal(await page.locator('#categorie').inputValue(), 'Maaltijd');
+    assert.equal(await rij(page, 'Herprobeer').count(), 0);
+    await page.getByRole('button', { name: 'Opslaan als concept' }).click();
+    await rij(page, 'Herprobeer').waitFor();
+  } finally { await context.close(); }
+});
+
 test('representatieve afbeeldingen worden door Chromium gedecodeerd', async () => {
   const page = await browser.newPage();
   for (const bestand of [png, jpg]) {
